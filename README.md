@@ -74,7 +74,8 @@ Create a Notion database with a title property (the default **Name** column is e
 
 If you would rather not run n8n at all, the same pattern is available in Make.com and as written guides:
 
-- **[The 3-Bucket Meeting AI Blueprint Pack ($9)](https://nookdesk.gumroad.com/l/three-bucket-meeting-ai)** — the importable Make.com scenario, the exact 3-bucket prompt and a 10-minute setup guide.
+- **[The Desk & Nook AI Ops Pack ($15)](https://nookdesk.gumroad.com/l/ai-ops-pack)** — both workflows as importable Make.com blueprints (email triage drafts and 3-bucket meeting notes), the exact prompts and setup guides. Covers template 01 and template 02.
+- **[The 3-Bucket Meeting AI Blueprint Pack ($9)](https://nookdesk.gumroad.com/l/three-bucket-meeting-ai)** — the meeting workflow only: the importable Make.com scenario, the exact 3-bucket prompt and a 10-minute setup guide.
 - **[Make.com's free plan](https://www.make.com/en/register?pc=deskandnook)** includes 1,000 operations a month, which is enough for a weekly meeting or a small inbox.
 - More measured desk, small-space and workflow guides, plus free fit calculators, at **[deskandnook.com](https://deskandnook.com/)**.
 
