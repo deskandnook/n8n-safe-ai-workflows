@@ -1,8 +1,8 @@
 {
-  "name": "Safe Gmail AI Triage & Draft Replies (Zero Auto-Send, Keyword Guard + Confidence Gate + Error Alert)",
+  "name": "Safe Gmail AI Triage with Audit Log, Duplicate Guard & Post-Model Diff Guard (Zero Auto-Send)",
   "nodes": [
     {
-      "id": "99846e01-05e0-57da-976e-044d2cae54f9",
+      "id": "3f7e1631-ce1f-439c-8aa6-f6370e18c284",
       "name": "New Inbox Email (Gmail Trigger)",
       "type": "n8n-nodes-base.gmailTrigger",
       "typeVersion": 1.4,
@@ -13,10 +13,14 @@
       "parameters": {
         "simple": false,
         "filters": {
-          "q": "-from:me -category:promotions -category:social -category:forums",
-          "readStatus": "unread"
+          "q": "in:inbox -from:me -category:promotions -category:social -category:forums",
+          "readStatus": "unread",
+          "includeDrafts": false,
+          "includeSpamTrash": false
         },
-        "options": {},
+        "options": {
+          "downloadAttachments": false
+        },
         "pollTimes": {
           "item": [
             {
@@ -27,12 +31,12 @@
       }
     },
     {
-      "id": "cb4f66eb-871a-5147-9c34-64b2cb90c068",
+      "id": "af316eb5-3138-40b5-87d6-3e04d4882fd0",
       "name": "Config - Edit These First",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        300,
+        280,
         420
       ],
       "parameters": {
@@ -57,44 +61,75 @@
               "name": "max_body_chars",
               "type": "number",
               "value": 6000
+            },
+            {
+              "id": "d5e0f207-ab30-49bc-bc16-c3792a313888",
+              "name": "log_spreadsheet_id",
+              "type": "string",
+              "value": "YOUR_TRIAGE_LOG_SHEET_ID"
+            },
+            {
+              "id": "adafe25c-8563-467c-981d-58ee3d9d007d",
+              "name": "log_sheet_name",
+              "type": "string",
+              "value": "Triage_Log"
             }
           ]
         }
       }
     },
     {
-      "id": "f121f258-9667-5247-8f91-9bbfedffa1b2",
+      "id": "e85987b0-b826-41be-b95a-43a5b25bee39",
       "name": "Normalize Email",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        580,
+        540,
         420
       ],
       "parameters": {
-        "jsCode": "// Normalizes the Gmail trigger output and removes quoted history and signatures.\n// Runs once per polled email.\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const h = j.headers || {};\n  const maxChars = Number(j.max_body_chars) > 0 ? Number(j.max_body_chars) : 6000;\n\n  // Sender: Gmail can return \"Name <email>\" or an object.\n  let fromName = '';\n  let fromEmail = '';\n  const rawFrom = j.from ?? h.from ?? '';\n  if (rawFrom && typeof rawFrom === 'object') {\n    fromName = String(rawFrom.name || '');\n    fromEmail = String(rawFrom.address || rawFrom.email || '').toLowerCase();\n  } else {\n    const s = String(rawFrom);\n    const m = s.match(/<([^>]+)>/);\n    fromEmail = (m ? m[1] : s).trim().toLowerCase();\n    fromName = m ? s.replace(/<[^>]+>/, '').replace(/\"/g, '').trim() : '';\n  }\n  if (!fromEmail) {\n    const m2 = String(rawFrom).match(/[^\\s<>\"']+@[^\\s<>\"']+/);\n    fromEmail = m2 ? m2[0].toLowerCase() : '';\n  }\n  fromName = fromName.slice(0, 80);\n  fromEmail = fromEmail.slice(0, 200);\n\n  const subject = (String(j.subject ?? h.subject ?? '(no subject)').replace(/\\s+/g, ' ').trim() || '(no subject)').slice(0, 200);\n  const baseSubject = subject.replace(/^(\\s*((re|fw|fwd)\\s*:\\s*))+/i, '').trim();\n  const replySubject = ('Re: ' + (baseSubject || subject)).slice(0, 200);\n\n  // Prefer plain text; strip tags from HTML only when no plain text exists.\n  let body = String(j.text ?? j.textPlain ?? '').trim();\n  const html = String(j.html ?? j.textAsHtml ?? '');\n  if (!body && html) {\n    body = html\n      .replace(/<(style|script)[^>]*>[\\s\\S]*?<\\/\\1>/gi, ' ')\n      .replace(/<br\\s*\\/?>/gi, '\\n')\n      .replace(/<\\/(p|div|li|tr|h[1-6])>/gi, '\\n')\n      .replace(/<[^>]+>/g, ' ')\n      .replace(/&nbsp;/gi, ' ')\n      .replace(/&amp;/gi, '&')\n      .replace(/&lt;/gi, '<')\n      .replace(/&gt;/gi, '>')\n      .replace(/[ \\t]+/g, ' ')\n      .replace(/\\n{3,}/g, '\\n\\n')\n      .trim();\n  }\n\n  // Remove quoted replies and signatures.\n  const lines = body.split(/\\r?\\n/);\n  const kept = [];\n  for (const rawLine of lines) {\n    const line = rawLine.replace(/\\s+$/, '');\n    if (/^--\\s*$/.test(line)) break; // signature separator\n    if (/^\\s*On\\s.+\\bwrote:\\s*$/i.test(line)) break; // \"On ... wrote:\"\n    if (/^\\s*-{2,}\\s*(Original Message|Forwarded message)\\s*-{2,}\\s*$/i.test(line)) break;\n    if (/^\\s*From:\\s.+/i.test(line) && kept.length > 2) break; // start of a quoted header block\n    if (/^\\s*>/.test(line)) continue; // quoted lines\n    kept.push(line);\n  }\n  body = kept.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n  if (body.length > maxChars) body = body.slice(0, maxChars).trim() + '\\n[truncated]';\n\n  out.push({\n    json: {\n      ...j,\n      from_name: fromName,\n      sender_email: fromEmail,\n      from_display: fromName ? `${fromName} <${fromEmail}>` : fromEmail,\n      subject: subject,\n      reply_subject: replySubject,\n      body: body,\n      body_chars: body.length,\n      thread_id: String(j.threadId ?? j.thread_id ?? ''),\n      message_id: String(j.id ?? j.messageId ?? '')\n    }\n  });\n}\nreturn out;"
+        "jsCode": "// Normalizes the Gmail trigger output, removes quoted history and signatures,\n// and builds the dedupe key used by Skip Already Seen Emails.\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const j = items[i].json || {};\n  const h = j.headers || {};\n  const maxChars = Number(j.max_body_chars) > 0 ? Number(j.max_body_chars) : 6000;\n\n  // Sender: Gmail returns \"Name <email>\", or with the raw (simple: false)\n  // trigger a mailparser AddressObject like { value: [{ address, name }], text }.\n  let fromName = '';\n  let fromEmail = '';\n  const readAddress = (raw) => {\n    if (!raw) return;\n    if (typeof raw === 'object') {\n      const list = Array.isArray(raw.value) ? raw.value : [];\n      const first = list.find((x) => x && (x.address || x.email || x.name)) || raw;\n      if (!fromName) fromName = String(first.name || '').trim();\n      if (!fromEmail) fromEmail = String(first.address || first.email || '').trim().toLowerCase();\n      if (!fromEmail && typeof raw.text === 'string') readAddress(raw.text);\n      return;\n    }\n    const s = String(raw).replace(/^\\s*from\\s*:\\s*/i, '').trim();\n    const m = s.match(/<([^>]+)>/);\n    if (!fromEmail) fromEmail = (m ? m[1] : s).trim().toLowerCase();\n    if (!fromName && m) fromName = s.replace(/<[^>]+>/, '').replace(/\\\"/g, '').trim();\n  };\n  readAddress(j.from);\n  if (!fromEmail) readAddress(h.from);\n  if (!fromEmail) {\n    const m2 = String(typeof j.from === 'string' ? j.from : (h.from || '')).match(/[^\\s<>\\\"']+@[^\\s<>\\\"']+/);\n    fromEmail = m2 ? m2[0].toLowerCase() : '';\n  }\n  fromName = fromName.slice(0, 80);\n  fromEmail = fromEmail.slice(0, 200);\n\n  const subject = (String(j.subject ?? h.subject ?? '(no subject)').replace(/\\s+/g, ' ').trim() || '(no subject)').slice(0, 200);\n  const baseSubject = subject.replace(/^(\\s*((re|fw|fwd)\\s*:\\s*))+/i, '').trim();\n  const replySubject = ('Re: ' + (baseSubject || subject)).slice(0, 200);\n\n  // Prefer plain text; strip tags from HTML only when no plain text exists.\n  let body = String(j.text ?? j.textPlain ?? '').trim();\n  const html = String(j.html ?? j.textAsHtml ?? '');\n  if (!body && html) {\n    body = html\n      .replace(/<(style|script)[^>]*>[\\s\\S]*?<\\/\\1>/gi, ' ')\n      .replace(/<br\\s*\\/?>/gi, '\\n')\n      .replace(/<\\/(p|div|li|tr|h[1-6])>/gi, '\\n')\n      .replace(/<[^>]+>/g, ' ')\n      .replace(/&nbsp;/gi, ' ')\n      .replace(/&amp;/gi, '&')\n      .replace(/&lt;/gi, '<')\n      .replace(/&gt;/gi, '>')\n      .replace(/[ \\t]+/g, ' ')\n      .replace(/ *\\n */g, '\\n')\n      .replace(/\\n{3,}/g, '\\n\\n')\n      .trim();\n  }\n\n  // Remove quoted replies and signatures.\n  const lines = body.split(/\\r?\\n/);\n  const kept = [];\n  for (const rawLine of lines) {\n    const line = rawLine.replace(/\\s+$/, '');\n    if (/^--\\s*$/.test(line)) break; // signature separator\n    if (/^\\s*On\\s.+\\bwrote:\\s*$/i.test(line)) break; // \"On ... wrote:\"\n    if (/^\\s*-{2,}\\s*(Original Message|Forwarded message)\\s*-{2,}\\s*$/i.test(line)) break;\n    if (/^\\s*From:\\s.+/i.test(line) && kept.length > 2) break; // start of a quoted header block\n    if (/^\\s*>/.test(line)) continue; // quoted lines\n    kept.push(line);\n  }\n  body = kept.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n  if (body.length > maxChars) body = body.slice(0, maxChars).trim() + '\\n[truncated]';\n\n  const labels = Array.isArray(j.labelIds) ? j.labelIds.map((x) => String(x).toUpperCase()) : [];\n  const messageId = String(j.id ?? j.messageId ?? '');\n  const threadId = String(j.threadId ?? j.thread_id ?? '');\n\n  out.push({\n    json: {\n      ...j,\n      from_name: fromName,\n      sender_email: fromEmail,\n      from_display: fromName ? `${fromName} <${fromEmail}>` : fromEmail,\n      subject: subject,\n      reply_subject: replySubject,\n      body: body,\n      body_chars: body.length,\n      labels: labels,\n      thread_id: threadId,\n      message_id: messageId,\n      // Message ID is unique per Gmail message; fall back to thread + subject.\n      dedupe_key: messageId || `${threadId}:${subject}`,\n      processed_at: new Date().toISOString()\n    },\n    pairedItem: { item: i }\n  });\n}\nreturn out;"
       }
     },
     {
-      "id": "679e7532-a2a1-565e-b3c6-bdf31be6e329",
+      "id": "ae33a386-394f-45ad-9b1e-684cff0837c1",
+      "name": "Skip Already Seen Emails",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        800,
+        420
+      ],
+      "parameters": {
+        "logic": "removeItemsWithAlreadySeenKeyValues",
+        "options": {
+          "scope": "workflow",
+          "historySize": 5000
+        },
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "dedupeValue": "={{ $json.dedupe_key }}"
+      }
+    },
+    {
+      "id": "7efdaee7-347e-458b-8bf5-00191eab5576",
       "name": "Keyword Guard",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        840,
+        1060,
         420
       ],
       "parameters": {
-        "jsCode": "// Keyword guard: sensitive mail never reaches the AI model.\n// Edit the patterns below if your business needs different triggers.\nconst RULES = [\n  { label: 'legal threat', pattern: /\\b(lawyer|attorney|legal action|lawsuit|sue|suing|court|subpoena|cease and desist|legal notice|litigation)\\b/i },\n  { label: 'refund or chargeback', pattern: /\\b(refund|refunds|refunded|chargeback|charge back|money back|reimburs\\w*|compensat\\w*)\\b/i },\n  { label: 'cancellation or account closure', pattern: /\\b(cancel|cancels|cancelled|canceled|cancellation|terminate|termination|close (my|our) account|account closure|delete (my|our) account)\\b/i },\n  { label: 'security or privacy request', pattern: /\\b(password|2fa|two-factor|hacked|breach|unauthori[sz]ed|phishing|security issue|data leak|gdpr|ccpa|privacy request)\\b/i },\n  { label: 'invoice or payment dispute', pattern: /\\b(invoice|invoices|overcharge|overcharged|billing dispute|payment dispute|debt collector)\\b/i },\n  { label: 'press or media', pattern: /\\b(press|journalist|journalism|reporter|interview request|media inquiry|podcast invite)\\b/i },\n  { label: 'contract or legal terms', pattern: /\\b(contract|contracts|nda|non-disclosure|agreement|terms of service|liability|indemnif\\w*)\\b/i }\n];\n\nconst AUTOMATED_SENDER = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer-daemon|postmaster|notifications?|bounces?|alerts?)(\\+.*)?@/i;\nconst AUTOMATED_LOCAL = /(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer-daemon|bounce)/i;\n\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  const text = `${j.subject || ''}\\n${j.body || ''}`;\n  const matchedRules = [];\n  const matchedTerms = [];\n  for (const rule of RULES) {\n    const m = text.match(rule.pattern);\n    if (m) {\n      matchedRules.push(rule.label);\n      matchedTerms.push(m[0].toLowerCase());\n    }\n  }\n  const email = String(j.sender_email || '').toLowerCase();\n  const automated = AUTOMATED_SENDER.test(email) || AUTOMATED_LOCAL.test(email.split('@')[0] || '');\n  const emptyBody = String(j.body || '').trim().length < 10;\n\n  let decision = 'pass';\n  let reason = 'No sensitive keyword or automated sender pattern found.';\n  if (emptyBody) {\n    decision = 'hold';\n    reason = 'Empty or unreadable body (less than 10 characters).';\n  } else if (matchedRules.length > 0) {\n    decision = 'hold';\n    reason = `Sensitive keyword: ${matchedRules.join(', ')} (${matchedTerms.join(', ')}).`;\n  } else if (automated) {\n    decision = 'hold';\n    reason = 'Automated or no-reply sender.';\n  }\n\n  out.push({\n    json: {\n      ...j,\n      guard_decision: decision,\n      guard_reason: reason,\n      guard_matched_rules: matchedRules,\n      guard_matched_terms: matchedTerms,\n      guard_is_automated: automated,\n      guard_empty_body: emptyBody\n    }\n  });\n}\nreturn out;"
+        "jsCode": "// Keyword guard: sensitive mail never reaches the AI model.\n// Also holds automated senders, auto-replies, and draft/sent copies (loop guard).\n// Edit the patterns below if your business needs different triggers.\nconst RULES = [\n  { label: 'legal threat', pattern: /\\b(lawyer|attorney|legal action|lawsuit|sue|suing|court|subpoena|cease and desist|legal notice|litigation)\\b/i },\n  { label: 'refund or chargeback', pattern: /\\b(refund|refunds|refunded|chargeback|charge back|money back|reimburs\\w*|compensat\\w*)\\b/i },\n  { label: 'cancellation or account closure', pattern: /\\b(cancel|cancels|cancelled|canceled|cancellation|terminate|termination|close (my|our) account|account closure|delete (my|our) account)\\b/i },\n  { label: 'security or privacy request', pattern: /\\b(password|2fa|two-factor|hacked|breach|unauthori[sz]ed|phishing|security issue|data leak|gdpr|ccpa|privacy request)\\b/i },\n  { label: 'invoice or payment dispute', pattern: /\\b(invoice|invoices|overcharge|overcharged|billing dispute|payment dispute|debt collector)\\b/i },\n  { label: 'press or media', pattern: /\\b(press|journalist|journalism|reporter|interview request|media inquiry|podcast invite)\\b/i },\n  { label: 'contract or legal terms', pattern: /\\b(contract|contracts|nda|non-disclosure|agreement|terms of service|liability|indemnif\\w*)\\b/i }\n];\n\nconst AUTOMATED_SENDER = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer-daemon|postmaster|notifications?|bounces?|alerts?)(\\+.*)?@/i;\nconst AUTOMATED_LOCAL = /(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer-daemon|bounce)/i;\n\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const j = items[i].json || {};\n  const h = j.headers || {};\n  const text = `${j.subject || ''}\\n${j.body || ''}`;\n  const matchedRules = [];\n  const matchedTerms = [];\n  for (const rule of RULES) {\n    const m = text.match(rule.pattern);\n    if (m) {\n      matchedRules.push(rule.label);\n      matchedTerms.push(m[0].toLowerCase());\n    }\n  }\n  const email = String(j.sender_email || '').toLowerCase();\n  const automated = AUTOMATED_SENDER.test(email) || AUTOMATED_LOCAL.test(email.split('@')[0] || '');\n  const autoSubmittedHeader = String(h['auto-submitted'] || '').trim().toLowerCase();\n  const autoSubmitted = autoSubmittedHeader !== '' && autoSubmittedHeader !== 'no';\n  const emptyBody = String(j.body || '').trim().length < 10;\n  const labels = Array.isArray(j.labels) ? j.labels : [];\n  const loopLabel = labels.includes('DRAFT') || labels.includes('SENT');\n\n  let decision = 'pass';\n  let reason = 'No sensitive keyword, automated sender or loop label found.';\n  if (loopLabel) {\n    decision = 'hold';\n    reason = 'Loop guard: the message already carries a DRAFT or SENT label.';\n  } else if (emptyBody) {\n    decision = 'hold';\n    reason = 'Empty or unreadable body (less than 10 characters).';\n  } else if (matchedRules.length > 0) {\n    decision = 'hold';\n    reason = `Sensitive keyword: ${matchedRules.join(', ')} (${matchedTerms.join(', ')}).`;\n  } else if (automated || autoSubmitted) {\n    decision = 'hold';\n    reason = autoSubmitted ? 'Auto-submitted message header (loop guard).' : 'Automated or no-reply sender.';\n  }\n\n  out.push({\n    json: {\n      ...j,\n      guard_decision: decision,\n      guard_reason: reason,\n      guard_matched_rules: matchedRules,\n      guard_matched_terms: matchedTerms,\n      guard_is_automated: automated || autoSubmitted,\n      guard_empty_body: emptyBody\n    },\n    pairedItem: { item: i }\n  });\n}\nreturn out;"
       }
     },
     {
-      "id": "c044bc3b-cfb7-5491-9797-e74726711b74",
+      "id": "7a840184-beea-4ba8-9b6d-80327e0a4cec",
       "name": "Guard: Safe for AI?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        1090,
+        1320,
         420
       ],
       "parameters": {
@@ -122,12 +157,87 @@
       }
     },
     {
-      "id": "854501c0-4fa8-5472-8ee1-d28dc9316697",
+      "id": "ec415a89-5822-4bd3-94c7-abfd9da00090",
+      "name": "Log Guard Hold",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        640
+      ],
+      "parameters": {
+        "columns": {
+          "value": {
+            "processed_at": "={{ $json.processed_at }}",
+            "message_id": "={{ $json.message_id }}",
+            "thread_id": "={{ $json.thread_id }}",
+            "sender": "={{ $json.from_display }}",
+            "subject": "={{ $json.subject }}",
+            "route": "guard_hold",
+            "reason": "={{ $json.guard_reason }}",
+            "draft_status": "none",
+            "updated_at": "={{ $now.toISO() }}"
+          },
+          "schema": [],
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "message_id"
+          ]
+        },
+        "options": {},
+        "operation": "appendOrUpdate",
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config - Edit These First').first().json.log_sheet_name }}"
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config - Edit These First').first().json.log_spreadsheet_id }}"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500
+    },
+    {
+      "id": "581a31a3-0680-4f94-b9c5-27d5dacd08bb",
+      "name": "Slack: Keyword Guard Hold",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        1320,
+        860
+      ],
+      "parameters": {
+        "text": "=*Held by keyword guard: no AI call*\nFrom: {{ $('Keyword Guard').item.json.from_display }}\nSubject: {{ $('Keyword Guard').item.json.subject }}\nWhy: {{ $('Keyword Guard').item.json.guard_reason }}\n\nNo draft was created. Review it in Gmail: https://mail.google.com/mail/u/0/#inbox",
+        "select": "channel",
+        "resource": "message",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config - Edit These First').first().json.slack_channel }}"
+        },
+        "operation": "post",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "047d40d6-cca2-4b29-a5ec-60feef9411e2",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500
+    },
+    {
+      "id": "0c487412-fc06-437d-92c5-fd6a1c2c945a",
       "name": "AI Triage & Draft Reply",
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.7,
       "position": [
-        1420,
+        1620,
         420
       ],
       "parameters": {
@@ -148,12 +258,12 @@
       "waitBetweenTries": 2000
     },
     {
-      "id": "b2dd5776-3d12-520f-a4cc-d66fdbe6a7f5",
+      "id": "f9a1621b-fb06-4d8d-a829-b19a20c730bd",
       "name": "OpenAI Chat Model",
       "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
       "typeVersion": 1.2,
       "position": [
-        1360,
+        1620,
         680
       ],
       "parameters": {
@@ -168,12 +278,12 @@
       }
     },
     {
-      "id": "deb7987c-5f9f-5bf3-b209-ee5a4628daf4",
+      "id": "d7ff2cc8-9c49-4b2c-b8ee-efbeab8c4d8c",
       "name": "Triage JSON Schema",
       "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
       "typeVersion": 1.3,
       "position": [
-        1600,
+        1860,
         680
       ],
       "parameters": {
@@ -182,25 +292,131 @@
       }
     },
     {
-      "id": "c6aadf44-2731-54fc-8d1a-88499056f2c4",
+      "id": "bbb4ee7c-cd38-4e77-8ef7-f59e6b8ff5ee",
       "name": "Validate AI Output",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1780,
+        1900,
         420
       ],
       "parameters": {
-        "jsCode": "// Checks the model output before anything touches Gmail.\n// Missing, malformed or out-of-range values fall back to the review path.\nconst categories = ['support', 'sales', 'billing', 'partnership', 'internal', 'newsletter', 'other'];\nconst escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nfunction getEmail(item, i) {\n  try {\n    const p = Array.isArray(item.pairedItem) ? item.pairedItem[0] : item.pairedItem;\n    if (p && Number.isInteger(p.item)) return $('Keyword Guard').itemMatching(p.item).json;\n  } catch (e) { /* fall back to position */ }\n  const all = $('Keyword Guard').all();\n  return (all[i] ?? all[0] ?? { json: {} }).json;\n}\n\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const email = getEmail(item, i);\n  const raw = item.json || {};\n\n  let parsed = raw.output && typeof raw.output === 'object' ? raw.output : null;\n  if (!parsed && typeof raw.text === 'string') {\n    const cleaned = raw.text.replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/i, '').trim();\n    try { parsed = JSON.parse(cleaned); } catch (e) { parsed = null; }\n  }\n  const ai_ok = !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);\n  const a = ai_ok ? parsed : {};\n\n  const category = categories.includes(String(a.category || '').toLowerCase()) ? String(a.category).toLowerCase() : 'other';\n  let confidence = Number(a.confidence);\n  if (!Number.isFinite(confidence)) confidence = 0;\n  confidence = Math.max(0, Math.min(1, confidence));\n  const risk = String(a.risk || '').toLowerCase() === 'low' ? 'low' : 'high';\n  const needs_reply = a.needs_reply === true || String(a.needs_reply).toLowerCase() === 'true';\n  const reason = String(a.reason || (ai_ok ? 'No reason returned' : 'AI output could not be parsed')).replace(/\\s+/g, ' ').trim().slice(0, 300);\n\n  const draftSubject = String(a.draft_subject || '').replace(/^(\\s*(re|fw|fwd)\\s*:\\s*)+/i, '').trim().slice(0, 150);\n  let draftBody = String(a.draft_body || '').replace(/\\r\\n/g, '\\n').trim();\n  if (draftBody.length > 4000) draftBody = draftBody.slice(0, 4000).trim();\n  const has_draft = draftBody.length > 0;\n  const baseSubject = draftSubject || email.reply_subject || email.subject || '(no subject)';\n  const finalSubject = /^re\\s*:/i.test(baseSubject) ? baseSubject : ('Re: ' + baseSubject);\n  const draftHtml = draftBody\n    ? draftBody.split(/\\n{2,}/).map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('')\n    : '';\n\n  out.push({\n    json: {\n      ...email,\n      ai_ok: ai_ok,\n      category: category,\n      confidence: confidence,\n      risk: risk,\n      needs_reply: needs_reply,\n      reason: reason,\n      draft_subject: draftSubject,\n      final_subject: finalSubject.slice(0, 200),\n      draft_body: draftBody,\n      draft_html: draftHtml,\n      has_draft: has_draft\n    }\n  });\n}\nreturn out;"
+        "jsCode": "// Checks the model output before anything touches Gmail.\n// Missing, malformed or out-of-range values fall back to the review path.\n// Sets route (draft | no_reply | review) to match the Switch gate below.\nconst categories = ['support', 'sales', 'billing', 'partnership', 'internal', 'newsletter', 'other'];\nconst escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nlet floor = 0.7;\ntry {\n  const f = Number($('Config - Edit These First').first().json.confidence_floor);\n  if (Number.isFinite(f)) floor = f;\n} catch (e) { /* keep default */ }\n\nfunction getEmail(item, i) {\n  try {\n    const p = Array.isArray(item.pairedItem) ? item.pairedItem[0] : item.pairedItem;\n    if (p && Number.isInteger(p.item)) return $('Keyword Guard').itemMatching(p.item).json;\n  } catch (e) { /* fall back to position */ }\n  const all = $('Keyword Guard').all();\n  return (all[i] ?? all[0] ?? { json: {} }).json;\n}\n\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const item = items[i];\n  const email = getEmail(item, i);\n  const raw = item.json || {};\n\n  let parsed = raw.output && typeof raw.output === 'object' ? raw.output : null;\n  if (!parsed && typeof raw.text === 'string') {\n    const cleaned = raw.text.replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/i, '').trim();\n    try { parsed = JSON.parse(cleaned); } catch (e) { parsed = null; }\n  }\n  const ai_ok = !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);\n  const a = ai_ok ? parsed : {};\n\n  const category = categories.includes(String(a.category || '').toLowerCase()) ? String(a.category).toLowerCase() : 'other';\n\n  // Numbers only: accept a real number or a numeric string, never a boolean or null.\n  let confidence = NaN;\n  if (typeof a.confidence === 'number') confidence = a.confidence;\n  else if (typeof a.confidence === 'string' && a.confidence.trim() !== '') confidence = Number(a.confidence);\n  if (!Number.isFinite(confidence)) confidence = 0;\n  confidence = Math.max(0, Math.min(1, confidence));\n\n  // Only an explicit \"low\" is low; unknown, missing or uppercase-mixed values are high risk.\n  const risk = String(a.risk || '').toLowerCase() === 'low' ? 'low' : 'high';\n\n  // Strict boolean: only true or the string \"true\" counts.\n  const needs_reply = a.needs_reply === true || (typeof a.needs_reply === 'string' && a.needs_reply.toLowerCase() === 'true');\n\n  const reason = String(a.reason || (ai_ok ? 'No reason returned' : 'AI output could not be parsed')).replace(/\\s+/g, ' ').trim().slice(0, 300);\n\n  const draftSubject = String(a.draft_subject || '').replace(/^(\\s*(re|fw|fwd)\\s*:\\s*)+/i, '').trim().slice(0, 150);\n  let draftBody = String(a.draft_body || '').replace(/\\r\\n/g, '\\n').trim();\n  if (draftBody.length > 4000) draftBody = draftBody.slice(0, 4000).trim();\n  const has_draft = draftBody.length > 0;\n  const baseSubject = draftSubject || email.reply_subject || email.subject || '(no subject)';\n  const finalSubject = /^re\\s*:/i.test(baseSubject) ? baseSubject : ('Re: ' + baseSubject);\n  const draftHtml = draftBody\n    ? draftBody.split(/\\n{2,}/).map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('')\n    : '';\n\n  // Same condition as Confidence & Risk Gate. Logged before the gate runs.\n  let route = 'review';\n  if (ai_ok && confidence >= floor && risk === 'low' && needs_reply && has_draft) route = 'draft';\n  else if (ai_ok && confidence >= floor && risk === 'low' && !needs_reply) route = 'no_reply';\n\n  out.push({\n    json: {\n      ...email,\n      ai_ok: ai_ok,\n      category: category,\n      confidence: confidence,\n      risk: risk,\n      needs_reply: needs_reply,\n      reason: reason,\n      draft_subject: draftSubject,\n      final_subject: finalSubject.slice(0, 200),\n      draft_body: draftBody,\n      draft_html: draftHtml,\n      has_draft: has_draft,\n      route: route,\n      logged_at: new Date().toISOString()\n    },\n    pairedItem: { item: i }\n  });\n}\nreturn out;"
       }
     },
     {
-      "id": "80ef11da-bfe1-560a-96e4-f4cc6a467e1d",
+      "id": "ba5b2ba7-3ba6-523c-9f39-b3e9a81eac1f",
+      "name": "Post-Model Diff Guard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        420
+      ],
+      "parameters": {
+        "jsCode": "// Post-Model Diff Guard: a deterministic check that runs after the model writes a draft.\n// It pulls numbers, dates and money amounts out of the draft with regexes and compares\n// them with the source email (subject + body). If the draft adds a number, date or\n// amount the sender never wrote, automatic draft creation is held: route becomes\n// \"guard_hold\", has_draft becomes false, and the audit log row written next records\n// the reason. This is a guardrail, not proof of truth. It catches the confident wrong\n// deadline, price or quantity that a valid schema and a 0.7 confidence floor let through.\nconst MONTHS = {\n  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,\n  may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,\n  sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11,\n  dec: 12, december: 12\n};\nconst CURRENCY_WORDS = {\n  dollar: 'USD', dollars: 'USD', usd: 'USD',\n  euro: 'EUR', euros: 'EUR', eur: 'EUR',\n  pound: 'GBP', pounds: 'GBP', gbp: 'GBP',\n  won: 'KRW', krw: 'KRW', yen: 'JPY', jpy: 'JPY',\n  rupee: 'INR', rupees: 'INR', inr: 'INR',\n  cad: 'CAD', aud: 'AUD', cny: 'CNY'\n};\nconst CURRENCY_SYMBOLS = {\n  'US$': 'USD', 'A$': 'AUD', 'C$': 'CAD', '$': 'USD',\n  '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₩': 'KRW', '₹': 'INR'\n};\nconst NUM_SRC = '\\\\d{1,3}(?:,\\\\d{3})+(?:\\\\.\\\\d+)?|\\\\d+(?:\\\\.\\\\d+)?';\nconst NUM_RE = new RegExp(NUM_SRC, 'g');\nconst MONTH_NAME = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';\nconst DATE_PATTERNS = [\n  { re: /\\b(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})\\b/g, kind: 'ymd' },\n  { re: /\\b(\\d{1,2})[\\/.](\\d{1,2})[\\/.](\\d{2,4})\\b/g, kind: 'mdy' },\n  { re: /\\b(\\d{1,2})\\/(\\d{1,2})\\b/g, kind: 'md' },\n  { re: new RegExp('\\\\b(' + MONTH_NAME + ')\\\\.?\\\\s+(\\\\d{1,2})(?:st|nd|rd|th)?(?:\\\\s*,?\\\\s*(\\\\d{4}))?\\\\b', 'gi'), kind: 'monthDay' },\n  { re: new RegExp('\\\\b(\\\\d{1,2})(?:st|nd|rd|th)?\\\\s+(?:of\\\\s+)?(' + MONTH_NAME + ')(?:\\\\s*,?\\\\s*(\\\\d{4}))?\\\\b', 'gi'), kind: 'dayMonth' },\n  { re: /\\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|yesterday)\\b/gi, kind: 'word' }\n];\nconst AMOUNT_PATTERNS = [\n  { re: new RegExp('(US\\\\$|A\\\\$|C\\\\$|[$€£¥₩₹])\\\\s*(' + NUM_SRC + ')', 'g'), kind: 'symbol' },\n  { re: new RegExp('\\\\b(USD|EUR|GBP|JPY|KRW|INR|CAD|AUD|CNY)\\\\s*(' + NUM_SRC + ')', 'gi'), kind: 'codePrev' },\n  { re: new RegExp('(' + NUM_SRC + ')\\\\s*(USD|EUR|GBP|JPY|KRW|INR|CAD|AUD|CNY|dollars?|euros?|pounds?|won|yen|rupees?)\\\\b', 'gi'), kind: 'codeNext' }\n];\n\nfunction canonNumber(raw) {\n  let s = String(raw).replace(/,/g, '').trim();\n  if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\\.$/, '');\n  return s.replace(/^0+(?=\\d)/, '');\n}\n\nfunction collectMatches(text, patterns) {\n  const found = [];\n  for (const p of patterns) {\n    p.re.lastIndex = 0;\n    let m;\n    while ((m = p.re.exec(text)) !== null) {\n      if (m[0].length === 0) { p.re.lastIndex++; continue; }\n      found.push({ kind: p.kind, m: m, start: m.index, end: m.index + m[0].length, text: m[0].trim() });\n    }\n  }\n  found.sort((a, b) => (a.start - b.start) || ((b.end - b.start) - (a.end - a.start)));\n  const kept = [];\n  let cursor = -1;\n  for (const f of found) {\n    if (f.start >= cursor) { kept.push(f); cursor = f.end; }\n  }\n  return kept;\n}\n\nfunction maskSpans(text, spans) {\n  let out = text;\n  const sorted = spans.slice().sort((a, b) => b.start - a.start);\n  for (const s of sorted) out = out.slice(0, s.start) + ' '.repeat(Math.max(0, s.end - s.start)) + out.slice(s.end);\n  return out;\n}\n\nfunction toDateFact(f) {\n  const m = f.m;\n  if (f.kind === 'word') return { type: 'date', md: null, year: null, word: f.text.toLowerCase(), text: f.text };\n  const mk = (mo, d, y) => {\n    const month = Number(mo);\n    const day = Number(d);\n    if (!(month >= 1 && month <= 12 && day >= 1 && day <= 31)) return null;\n    let year = null;\n    if (y) {\n      const yy = String(y);\n      year = yy.length === 2 ? (Number(yy) > 70 ? '19' + yy : '20' + yy) : yy;\n    }\n    return { type: 'date', md: String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0'), year: year, word: null, text: f.text };\n  };\n  if (f.kind === 'ymd') return mk(m[2], m[3], m[1]);\n  if (f.kind === 'mdy' || f.kind === 'md') {\n    let a = m[1];\n    let b = m[2];\n    if (Number(a) > 12 && Number(b) <= 12) { const t = a; a = b; b = t; }\n    return mk(a, b, f.kind === 'mdy' ? m[3] : null);\n  }\n  if (f.kind === 'monthDay') return mk(MONTHS[m[1].toLowerCase()], m[2], m[3]);\n  if (f.kind === 'dayMonth') return mk(MONTHS[m[2].toLowerCase()], m[1], m[3]);\n  return null;\n}\n\nfunction toAmountFact(f) {\n  const m = f.m;\n  let cur = null;\n  let num = null;\n  if (f.kind === 'symbol') {\n    cur = CURRENCY_SYMBOLS[m[1].toUpperCase()] || null;\n    num = m[2];\n  } else if (f.kind === 'codePrev') {\n    cur = m[1].toUpperCase();\n    num = m[2];\n  } else {\n    num = m[1];\n    cur = CURRENCY_WORDS[m[2].toLowerCase()] || m[2].toUpperCase();\n  }\n  if (!cur || !num) return null;\n  return { type: 'amount', cur: cur, num: canonNumber(num), text: f.text };\n}\n\nfunction extractFacts(rawText) {\n  let text = String(rawText || '');\n  // Links and email addresses are not numeric claims about the email.\n  text = text\n    .replace(/https?:\\/\\/[^\\s)]+/gi, (m) => ' '.repeat(m.length))\n    .replace(/\\bwww\\.[^\\s)]+/gi, (m) => ' '.repeat(m.length))\n    .replace(/[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+/g, (m) => ' '.repeat(m.length));\n\n  const dateMatches = [];\n  const dates = [];\n  for (const f of collectMatches(text, DATE_PATTERNS)) {\n    const fact = toDateFact(f);\n    if (fact) { dates.push(fact); dateMatches.push(f); }\n  }\n  const afterDates = maskSpans(text, dateMatches);\n\n  const amountMatches = [];\n  const amounts = [];\n  for (const f of collectMatches(afterDates, AMOUNT_PATTERNS)) {\n    const fact = toAmountFact(f);\n    if (fact) { amounts.push(fact); amountMatches.push(f); }\n  }\n  const afterAmounts = maskSpans(afterDates, amountMatches);\n\n  const numbers = [];\n  NUM_RE.lastIndex = 0;\n  let nm;\n  while ((nm = NUM_RE.exec(afterAmounts)) !== null) numbers.push(canonNumber(nm[0]));\n\n  // Every numeric token in the raw text (including digits inside dates and amounts).\n  const allNumbers = new Set(numbers);\n  NUM_RE.lastIndex = 0;\n  while ((nm = NUM_RE.exec(text)) !== null) allNumbers.add(canonNumber(nm[0]));\n\n  return { dates: dates, amounts: amounts, numbers: numbers, allNumbers: allNumbers };\n}\n\nfunction findNewFacts(draftText, sourceText) {\n  const draft = extractFacts(draftText);\n  const source = extractFacts(sourceText);\n  const newFacts = [];\n  const seen = new Set();\n\n  for (const d of draft.dates) {\n    const ok = d.word\n      ? source.dates.some((s) => s.word === d.word)\n      : source.dates.some((s) => s.md === d.md && (!d.year || !s.year || s.year === d.year));\n    const key = d.word ? 'w:' + d.word : 'd:' + d.md + ':' + (d.year || '');\n    if (!ok && !seen.has(key)) {\n      seen.add(key);\n      newFacts.push({ type: 'date', value: d.word || (d.year ? d.year + '-' + d.md : d.md), text: d.text });\n    }\n  }\n  for (const a of draft.amounts) {\n    const key = 'a:' + a.cur + ':' + a.num;\n    const ok = source.amounts.some((s) => s.cur === a.cur && s.num === a.num);\n    if (!ok && !seen.has(key)) {\n      seen.add(key);\n      newFacts.push({ type: 'amount', value: a.cur + ' ' + a.num, text: a.text });\n    }\n  }\n  for (const n of draft.numbers) {\n    const key = 'n:' + n;\n    if (!source.allNumbers.has(n) && !seen.has(key)) {\n      seen.add(key);\n      newFacts.push({ type: 'number', value: n, text: n });\n    }\n  }\n  return newFacts;\n}\n\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const j = items[i].json || {};\n  const draftText = [j.draft_subject || '', j.draft_body || ''].join('\\n').trim();\n  const sourceText = [j.subject || '', j.body || ''].join('\\n');\n\n  if (!j.ai_ok || !draftText) {\n    out.push({\n      json: {\n        ...j,\n        diff_guard_decision: 'pass',\n        diff_guard_new_facts: [],\n        diff_guard_reason: draftText ? '' : 'No draft to check.'\n      },\n      pairedItem: { item: i }\n    });\n    continue;\n  }\n\n  const newFacts = findNewFacts(draftText, sourceText);\n  if (newFacts.length === 0) {\n    out.push({\n      json: {\n        ...j,\n        diff_guard_decision: 'pass',\n        diff_guard_new_facts: [],\n        diff_guard_reason: ''\n      },\n      pairedItem: { item: i }\n    });\n    continue;\n  }\n\n  const labels = newFacts.map((f) => `${f.type} \"${f.text}\"`).join(', ');\n  const guardReason = `Diff guard hold: the draft adds ${labels} not found in the source email.`;\n  out.push({\n    json: {\n      ...j,\n      diff_guard_decision: 'hold',\n      diff_guard_new_facts: newFacts,\n      diff_guard_reason: guardReason,\n      reason: (guardReason + ' ' + (j.reason || '')).trim().slice(0, 300),\n      route: 'guard_hold',\n      has_draft: false,\n      diff_guard_checked_at: new Date().toISOString()\n    },\n    pairedItem: { item: i }\n  });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "4cda984a-ad03-4742-9716-a2ea958ece96",
+      "name": "Log Triage Decision",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        420
+      ],
+      "parameters": {
+        "columns": {
+          "value": {
+            "processed_at": "={{ $json.processed_at }}",
+            "message_id": "={{ $json.message_id }}",
+            "thread_id": "={{ $json.thread_id }}",
+            "sender": "={{ $json.from_display }}",
+            "subject": "={{ $json.subject }}",
+            "category": "={{ $json.category }}",
+            "confidence": "={{ $json.confidence }}",
+            "risk": "={{ $json.risk }}",
+            "needs_reply": "={{ $json.needs_reply }}",
+            "route": "={{ $json.route }}",
+            "reason": "={{ $json.reason }}",
+            "draft_id": "",
+            "draft_status": "logged",
+            "updated_at": "={{ $json.logged_at }}"
+          },
+          "schema": [],
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "message_id"
+          ]
+        },
+        "options": {},
+        "operation": "appendOrUpdate",
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config - Edit These First').first().json.log_sheet_name }}"
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config - Edit These First').first().json.log_spreadsheet_id }}"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500
+    },
+    {
+      "id": "8ca801fa-ec97-4017-a687-16e98f37731c",
+      "name": "Reload Triage Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        420
+      ],
+      "parameters": {
+        "jsCode": "// Google Sheets returns only the columns written to the sheet.\n// Restore the validated (and diff-guarded) triage object for the gate.\nconst validated = $('Post-Model Diff Guard').all();\nreturn $input.all().map((item, i) => ({\n  json: (validated[i] ?? validated[0] ?? { json: item.json }).json,\n  pairedItem: { item: i }\n}));"
+      }
+    },
+    {
+      "id": "a8631cb1-44a6-4d8c-905a-fde3258c8304",
+      "name": "Slack: AI Step Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        1620,
+        860
+      ],
+      "parameters": {
+        "text": "=*AI triage failed: no draft created*\nFrom: {{ $('Keyword Guard').item.json.from_display }}\nSubject: {{ $('Keyword Guard').item.json.subject }}\nError: {{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'Unknown error' }}\n\nHandle this email by hand. The workflow does not retry it.",
+        "select": "channel",
+        "resource": "message",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config - Edit These First').first().json.slack_channel }}"
+        },
+        "operation": "post",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "9f462fee-e7ae-406a-af28-5ca610bd2448",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500
+    },
+    {
+      "id": "0683bb23-15e6-48b3-ab74-a6cca6d41c01",
       "name": "Confidence & Risk Gate",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.5,
       "position": [
-        2110,
+        3020,
         420
       ],
       "parameters": {
@@ -255,6 +471,15 @@
                     },
                     "leftValue": "={{ $json.has_draft }}",
                     "rightValue": ""
+                  },
+                  {
+                    "id": "cf9cc565-e9eb-59fa-bc82-8cd757759a98",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "draft"
                   }
                 ]
               }
@@ -298,6 +523,15 @@
                     },
                     "leftValue": "={{ $json.needs_reply }}",
                     "rightValue": ""
+                  },
+                  {
+                    "id": "c1af73f2-d048-5de4-b4ae-351614adc823",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "no_reply"
                   }
                 ]
               }
@@ -311,12 +545,12 @@
       }
     },
     {
-      "id": "6ea24b2c-6a1d-501d-8c98-f9268761d00e",
+      "id": "9d256b6e-28ae-4672-ad55-1d182cd43107",
       "name": "Create Gmail Draft",
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.2,
       "position": [
-        2470,
+        3300,
         220
       ],
       "parameters": {
@@ -329,88 +563,30 @@
           "threadId": "={{ $json.thread_id }}"
         }
       },
-      "webhookId": "b4d6bf48-ce61-5a2d-a1ac-94130d8f9d4c",
+      "webhookId": "270e85f7-20b8-44de-a49f-a07655f41e3f",
       "onError": "continueErrorOutput",
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 2000
     },
     {
-      "id": "1fedf3ae-0215-5648-a3bf-55a82ee9cbd4",
-      "name": "Slack: Draft Ready",
-      "type": "n8n-nodes-base.slack",
-      "typeVersion": 2.7,
-      "position": [
-        2770,
-        140
-      ],
-      "parameters": {
-        "text": "=*Draft ready for review*\nFrom: {{ $('Validate AI Output').item.json.from_display }}\nSubject: {{ $('Validate AI Output').item.json.final_subject }}\nCategory: {{ $('Validate AI Output').item.json.category }} | Confidence: {{ $('Validate AI Output').item.json.confidence }} | Risk: {{ $('Validate AI Output').item.json.risk }}\nWhy: {{ $('Validate AI Output').item.json.reason }}\n\nOpen Gmail Drafts, read it, then press Send yourself: https://mail.google.com/mail/u/0/#drafts",
-        "select": "channel",
-        "resource": "message",
-        "channelId": {
-          "__rl": true,
-          "mode": "name",
-          "value": "={{ $('Config - Edit These First').first().json.slack_channel }}"
-        },
-        "operation": "post",
-        "otherOptions": {
-          "includeLinkToWorkflow": false
-        }
-      },
-      "webhookId": "0dfcae85-8408-5487-a676-fa14621443b8",
-      "onError": "continueRegularOutput",
-      "retryOnFail": true,
-      "maxTries": 2,
-      "waitBetweenTries": 1500
-    },
-    {
-      "id": "b0d1d8f0-c7fb-5f80-b9cc-6335867cb2a4",
-      "name": "Slack: Draft Failed",
-      "type": "n8n-nodes-base.slack",
-      "typeVersion": 2.7,
-      "position": [
-        2770,
-        320
-      ],
-      "parameters": {
-        "text": "=*Draft creation failed: reply by hand*\nFrom: {{ $('Validate AI Output').item.json.from_display }}\nSubject: {{ $('Validate AI Output').item.json.subject }}\nError: {{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'Unknown error' }}\n\nNo draft was created. Check the Gmail connection, then write the reply manually.",
-        "select": "channel",
-        "resource": "message",
-        "channelId": {
-          "__rl": true,
-          "mode": "name",
-          "value": "={{ $('Config - Edit These First').first().json.slack_channel }}"
-        },
-        "operation": "post",
-        "otherOptions": {
-          "includeLinkToWorkflow": false
-        }
-      },
-      "webhookId": "c8127412-2541-5381-9314-e206ca7f689f",
-      "onError": "continueRegularOutput",
-      "retryOnFail": true,
-      "maxTries": 2,
-      "waitBetweenTries": 1500
-    },
-    {
-      "id": "5d701cc0-57c0-5d6c-b3d8-2c2d6a91a0b2",
+      "id": "aca0c52a-4582-4aa6-9df7-34728b39f258",
       "name": "No Reply Needed",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        2470,
-        460
+        3300,
+        420
       ],
       "parameters": {}
     },
     {
-      "id": "9eb7ca0d-d092-5175-ab3e-ff8c5500ea47",
+      "id": "387377e4-3cf3-4eee-96b0-303c1e183ca0",
       "name": "Slack: Needs Review",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        2470,
+        3300,
         620
       ],
       "parameters": {
@@ -427,23 +603,64 @@
           "includeLinkToWorkflow": false
         }
       },
-      "webhookId": "78dc8dd4-af47-5996-877f-1321f0b136b5",
+      "webhookId": "558e12b0-5f86-4619-ba19-ad253bc332d4",
       "onError": "continueRegularOutput",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 1500
     },
     {
-      "id": "ca7f22ec-0551-59c5-8060-f16e278d53fb",
-      "name": "Slack: Keyword Guard Hold",
+      "id": "bf891dbb-846a-47ad-8b4a-d748a3859843",
+      "name": "Update Log: Draft Created",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3580,
+        220
+      ],
+      "parameters": {
+        "columns": {
+          "value": {
+            "message_id": "={{ $('Validate AI Output').item.json.message_id }}",
+            "draft_id": "={{ $json.id }}",
+            "draft_status": "draft_created",
+            "updated_at": "={{ $now.toISO() }}"
+          },
+          "schema": [],
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "message_id"
+          ]
+        },
+        "options": {},
+        "operation": "appendOrUpdate",
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config - Edit These First').first().json.log_sheet_name }}"
+        },
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config - Edit These First').first().json.log_spreadsheet_id }}"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500
+    },
+    {
+      "id": "8223bc36-f1a9-4e45-98b5-2e179158e5d4",
+      "name": "Slack: Draft Ready",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        1090,
-        680
+        3860,
+        220
       ],
       "parameters": {
-        "text": "=*Held by keyword guard: no AI call*\nFrom: {{ $json.from_display }}\nSubject: {{ $json.subject }}\nWhy: {{ $json.guard_reason }}\n\nNo draft was created. Review it in Gmail: https://mail.google.com/mail/u/0/#inbox",
+        "text": "=*Draft ready for review*\nFrom: {{ $('Validate AI Output').item.json.from_display }}\nSubject: {{ $('Validate AI Output').item.json.final_subject }}\nCategory: {{ $('Validate AI Output').item.json.category }} | Confidence: {{ $('Validate AI Output').item.json.confidence }} | Risk: {{ $('Validate AI Output').item.json.risk }}\nWhy: {{ $('Validate AI Output').item.json.reason }}\n\nDraft ID and route are in the Triage_Log sheet. Open Gmail Drafts, read it, then press Send yourself: https://mail.google.com/mail/u/0/#drafts",
         "select": "channel",
         "resource": "message",
         "channelId": {
@@ -456,23 +673,23 @@
           "includeLinkToWorkflow": false
         }
       },
-      "webhookId": "17a37ca3-82b9-5243-8b1c-db65c62fba41",
+      "webhookId": "1769c3dc-2992-454d-88a0-a71662eea653",
       "onError": "continueRegularOutput",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 1500
     },
     {
-      "id": "6bffa37a-48bf-5f63-92a3-16d968beb9a8",
-      "name": "Slack: AI Step Failed",
+      "id": "884db8f8-6999-4d3f-b577-18e19db0f527",
+      "name": "Slack: Draft Failed",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        1850,
-        680
+        3580,
+        60
       ],
       "parameters": {
-        "text": "=*AI triage failed: no draft created*\nFrom: {{ $('Keyword Guard').item.json.from_display }}\nSubject: {{ $('Keyword Guard').item.json.subject }}\nError: {{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'Unknown error' }}\n\nHandle this email by hand. The workflow does not retry it.",
+        "text": "=*Draft creation failed: reply by hand*\nFrom: {{ $('Validate AI Output').item.json.from_display }}\nSubject: {{ $('Validate AI Output').item.json.subject }}\nError: {{ $json.error?.message || (typeof $json.error === 'string' ? $json.error : '') || $json.message || 'Unknown error' }}\n\nNo draft was created. Check the Gmail connection, then write the reply manually.",
         "select": "channel",
         "resource": "message",
         "channelId": {
@@ -485,31 +702,31 @@
           "includeLinkToWorkflow": false
         }
       },
-      "webhookId": "3a736580-4169-5ce6-b105-a6fce25d8686",
+      "webhookId": "32d2f048-284c-48c0-8b41-a11402b8d8c2",
       "onError": "continueRegularOutput",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 1500
     },
     {
-      "id": "cdcda920-1b4a-5cb3-8c4f-f1bf58d55c3e",
+      "id": "65152b18-d57f-40a5-8e8b-1f1f6b6aeeb6",
       "name": "Error Trigger",
       "type": "n8n-nodes-base.errorTrigger",
       "typeVersion": 1,
       "position": [
-        2470,
-        900
+        3020,
+        820
       ],
       "parameters": {}
     },
     {
-      "id": "3a75d07d-d478-5958-b58d-47c39b2efcfc",
+      "id": "5cda69f3-3fcf-4cb6-8ac9-bdcba46e28ac",
       "name": "Slack: Workflow Error Alert",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        2770,
-        900
+        3300,
+        820
       ],
       "parameters": {
         "text": "=*Workflow error: Safe Gmail AI Triage*\nWorkflow: {{ $json.workflow?.name || 'Safe Gmail AI Triage' }}\nFailed node: {{ $json.execution?.lastNodeExecuted || 'unknown' }}\nError: {{ $json.execution?.error?.message || $json.trigger?.error?.message || 'Unknown error' }}\nExecution: {{ $json.execution?.url || 'not saved' }}",
@@ -525,73 +742,73 @@
           "includeLinkToWorkflow": false
         }
       },
-      "webhookId": "01cd0446-45e0-5508-a145-e2093ec33843",
+      "webhookId": "bd52342b-faef-496d-a73f-43e128f41f6e",
       "onError": "continueRegularOutput",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 1500
     },
     {
-      "id": "0ab1515c-25f3-5eb2-bce5-24e456a2d39b",
+      "id": "70fe1464-c796-47b1-bb16-346b0b5b7a1d",
       "name": "Sticky: Overview",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
         0,
-        -570
+        -520
       ],
       "parameters": {
-        "content": "## Safe Gmail AI Triage & Draft Replies\n\n### How it works\nWatches your Gmail inbox every minute. Each new email is normalized, then Keyword Guard checks it for refunds, legal threats, cancellations, security requests, invoices, press and contracts. Flagged mail skips the AI step and posts to Slack.\n\nEverything else goes to a Basic LLM Chain with a Structured Output Parser. The model returns a category, confidence score, risk level, needs_reply flag and a short draft. Validate AI Output checks that the JSON is complete; anything missing falls back to review.\n\nConfidence & Risk Gate only lets an email reach Gmail when confidence is 0.7 or higher, risk is low, a reply is needed and the draft is not empty. It creates a Gmail draft in the original thread and posts one Slack note. There is no Send operation anywhere in this workflow. Low-confidence mail, failed AI calls and failed drafts go to Slack instead.\n\n### Setup\nConnect Gmail OAuth2, OpenAI and Slack credentials. Create a Slack channel such as #inbox-triage, set slack_channel in Config, and use the same channel in Slack: Workflow Error Alert. Keep the workflow published and active: with an Error Trigger inside, n8n uses this workflow as its own error workflow.\n\n### Customization\nEdit the keyword patterns in Keyword Guard, the confidence_floor value in Config, or the system prompt in AI Triage & Draft Reply.",
-        "width": 660,
-        "height": 870,
+        "content": "## Safe Gmail AI Triage: Audit Log, Duplicate Guard & Diff Guard\n\n### How it works\nWatches Gmail every minute. Each new email is normalized with a dedupe key from its message ID. Skip Already Seen Emails drops processed messages, so repeated polls do nothing. Keyword Guard screens the rest for sensitive topics, automated senders, auto-replies and loop labels. Flagged mail skips the AI call, is logged and goes to Slack.\n\nEverything else goes to a Basic LLM Chain with a Structured Output Parser. The model returns category, confidence, risk, needs_reply, reason and a draft. Validate AI Output checks every field and picks the route. Post-Model Diff Guard compares every number, date and money amount in the draft with the source email; if the draft adds one, route becomes guard_hold and no draft is created. Log Triage Decision writes one row before the gate runs.\n\nConfidence & Risk Gate lets an email reach Gmail only when confidence is 0.7+, risk low, a reply needed, the draft non-empty and the route draft. It creates a Gmail draft in the original thread, updates the log row with its ID and posts one Slack note. There is no Send node in this workflow. Low-confidence mail, guard holds, AI failures and draft failures go to Slack instead.\n\n### Setup\nConnect Gmail OAuth2, OpenAI, Slack and Google Sheets credentials. Create a Slack channel such as #inbox-triage and a Google Sheet tab named Triage_Log with these columns: processed_at, message_id, thread_id, sender, subject, category, confidence, risk, needs_reply, route, reason, draft_id, draft_status, updated_at. Paste its spreadsheet ID into Config. Keep the workflow published so its Error Trigger runs.\n\n### Customization\nEdit the Keyword Guard patterns, confidence_floor or log_sheet_name in Config, or the AI prompt.",
+        "width": 720,
+        "height": 880,
         "color": 4
       }
     },
     {
-      "id": "87a3d3c0-6afe-5023-a3ac-1b5df020ac08",
+      "id": "956db41e-12bd-4c3d-b0af-475f84589fc9",
       "name": "Sticky: 1 Screen",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
         260,
-        320
+        360
       ],
       "parameters": {
-        "content": "## 1. Screen before the model\n\nNormalize the email, then check subject and body for sensitive topics and automated senders. Flagged mail goes straight to Slack without an AI call.",
-        "width": 1080,
-        "height": 540,
+        "content": "## 1. Screen, dedupe and guard\n\nNormalize the email, skip message IDs already processed, then check subject and body for sensitive topics, automated senders, auto-replies and loop labels. Held mail is logged and sent to Slack with no AI call.",
+        "width": 1300,
+        "height": 650,
         "color": 7
       }
     },
     {
-      "id": "bbfee4cc-60a3-56f5-a2b0-909c5711356c",
+      "id": "f81b6b2d-466c-42ff-b414-a4e3e2d9aa6d",
       "name": "Sticky: 2 AI Triage",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
-        1350,
-        320
+        1580,
+        360
       ],
       "parameters": {
-        "content": "## 2. Structured AI triage\n\nOne prompt returns category, confidence, risk, needs_reply and a short draft. Validate AI Output rejects missing or malformed fields and sends them to review.",
-        "width": 730,
-        "height": 540,
+        "content": "## 2. AI triage and diff guard\n\nOne prompt returns category, confidence, risk, needs_reply and a short draft. Validate AI Output coerces bad types; Post-Model Diff Guard holds a draft with numbers, dates or amounts missing from the source email. Log Triage Decision writes one row to Google Sheets.",
+        "width": 1380,
+        "height": 660,
         "color": 7
       }
     },
     {
-      "id": "8af5e3d0-bc78-54bb-a9b4-2e25dddcc867",
+      "id": "032cdccd-e7b8-4291-9bb5-2440278c6fa8",
       "name": "Sticky: 3 Gate & Notify",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
-        2090,
-        60
+        2980,
+        20
       ],
       "parameters": {
-        "content": "## 3. Gate, draft, notify\n\nOnly 0.7+ confidence, low risk and a needed reply become a Gmail draft. Everything else, plus failed drafts and failed AI calls, escalates to Slack. Error Trigger catches unhandled failures.",
-        "width": 1000,
-        "height": 960,
+        "content": "## 3. Gate, draft, update log\n\nOnly a 0.7+ confidence, low risk, needed reply and a clean diff guard route become a Gmail draft. The same log row is updated with the draft ID. Guard holds, reviews and errors escalate to Slack; Error Trigger catches other failures.",
+        "width": 1160,
+        "height": 1000,
         "color": 7
       }
     }
@@ -624,6 +841,17 @@
       "main": [
         [
           {
+            "node": "Skip Already Seen Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Already Seen Emails": {
+      "main": [
+        [
+          {
             "node": "Keyword Guard",
             "type": "main",
             "index": 0
@@ -651,6 +879,17 @@
             "index": 0
           }
         ],
+        [
+          {
+            "node": "Log Guard Hold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Guard Hold": {
+      "main": [
         [
           {
             "node": "Slack: Keyword Guard Hold",
@@ -704,6 +943,28 @@
       "main": [
         [
           {
+            "node": "Post-Model Diff Guard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Triage Decision": {
+      "main": [
+        [
+          {
+            "node": "Reload Triage Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reload Triage Fields": {
+      "main": [
+        [
+          {
             "node": "Confidence & Risk Gate",
             "type": "main",
             "index": 0
@@ -740,7 +1001,7 @@
       "main": [
         [
           {
-            "node": "Slack: Draft Ready",
+            "node": "Update Log: Draft Created",
             "type": "main",
             "index": 0
           }
@@ -754,11 +1015,33 @@
         ]
       ]
     },
+    "Update Log: Draft Created": {
+      "main": [
+        [
+          {
+            "node": "Slack: Draft Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Error Trigger": {
       "main": [
         [
           {
             "node": "Slack: Workflow Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post-Model Diff Guard": {
+      "main": [
+        [
+          {
+            "node": "Log Triage Decision",
             "type": "main",
             "index": 0
           }
